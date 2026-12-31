@@ -1339,20 +1339,70 @@ fn open_url(url: &str) {
         log::warn!("not a web address: {url}");
         return;
     };
-    // Explorer would read a comma as the end of the address.
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &u]).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(&u).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(&u).spawn();
-    match r {
-        // Waiting for it keeps no finished process around on Linux.
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
+    #[cfg(target_os = "android")]
+    {
+        if let Err(e) = open_url_android(&u) {
+            log::warn!("could not open {u}: {e}");
         }
-        Err(e) => log::warn!("could not open {u}: {e}"),
+        return;
     }
+    #[cfg(not(target_os = "android"))]
+    {
+        // Explorer would read a comma as the end of the address.
+        #[cfg(target_os = "windows")]
+        let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &u]).spawn();
+        #[cfg(target_os = "macos")]
+        let r = std::process::Command::new("open").arg(&u).spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let r = std::process::Command::new("xdg-open").arg(&u).spawn();
+        match r {
+            // Waiting for it keeps no finished process around on Linux.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => log::warn!("could not open {u}: {e}"),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn open_url_android(url: &str) -> Result<(), String> {
+    use jni::objects::{JObject, JValue};
+    let android = ANDROID_APP.get().ok_or("AndroidApp is not initialized")?;
+    // SAFETY: `vm_as_ptr` and `activity_as_ptr` come from the live `AndroidApp`.
+    let vm = unsafe { jni::JavaVM::from_raw(android.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<()> {
+        let activity = unsafe { JObject::from_raw(android.activity_as_ptr().cast()) };
+        let url_str = env.new_string(url)?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&url_str)],
+            )?
+            .l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        // FLAG_ACTIVITY_NEW_TASK (0x1000_0000) lets the intent launch from any context.
+        let _ = env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(0x1000_0000)],
+        )?;
+        env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+        Ok(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    result.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -5107,6 +5107,7 @@ dependencies = [
  "arboard",
  "bytemuck",
  "cosmic-text",
+ "jni 0.21.1",
  "log",
  "pollster",
  "unicode-script",
