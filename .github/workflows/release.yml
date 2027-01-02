@@ -303,7 +303,9 @@ jobs:
             if gh release view nightly --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
               gh release upload nightly ./* --repo "$GITHUB_REPOSITORY" --clobber
               gh release edit nightly --repo "$GITHUB_REPOSITORY" \
-                --title "Latest main build" --notes "$notes"
+                --target "$GITHUB_SHA" --title "Latest main build" --notes "$notes"
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
+                -f sha="$GITHUB_SHA" -F force=true > /dev/null || true
             else
               gh release create nightly ./* --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" --prerelease \

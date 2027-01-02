@@ -31,6 +31,7 @@ use crate::{App, Message, Task};
 mod setup;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const BUILD_COMMIT: Option<&str> = option_env!("AM_BUILD_COMMIT");
 /// How long "later" lasts.
 const LATER: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often a window left open asks again.
@@ -100,7 +101,7 @@ pub enum UpdateMessage {
     },
     Checked {
         asked: bool,
-        result: Result<(Option<Release>, Option<HeaderValue>), String>,
+        result: Result<(Option<Release>, Option<CachedTag>), String>,
     },
     Later,
     /// The announcement of the Discord server was read.
@@ -124,6 +125,18 @@ pub(crate) enum Status {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheSource {
+    Latest,
+    Nightly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedTag {
+    source: CacheSource,
+    etag: HeaderValue,
+}
+
 #[derive(Default)]
 pub(crate) struct Updater {
     pub status: Status,
@@ -134,7 +147,7 @@ pub(crate) struct Updater {
     checked: Option<Instant>,
     in_flight: bool,
     // Keep the parsed result with its validator, never the full HTTP body.
-    cached: Option<(HeaderValue, Option<Release>)>,
+    cached: Option<(CachedTag, Option<Release>)>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -189,6 +202,8 @@ fn setup_name(name: &str) -> String {
 #[derive(Deserialize)]
 struct ReleaseJson {
     tag_name: String,
+    #[serde(default)]
+    target_commitish: Option<String>,
     html_url: String,
     body: Option<String>,
     #[serde(default)]
@@ -205,6 +220,64 @@ struct AssetJson {
     browser_download_url: String,
     size: u64,
     digest: Option<String>,
+}
+
+fn is_commit_sha(text: &str) -> bool {
+    let text = text.trim();
+    (7..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn same_commit(remote: &str, local: &str) -> bool {
+    let remote = remote.trim().to_ascii_lowercase();
+    let local = local.trim().to_ascii_lowercase();
+    is_commit_sha(&remote)
+        && is_commit_sha(&local)
+        && (remote.starts_with(&local) || local.starts_with(&remote))
+}
+
+fn nightly_commit(release: &ReleaseJson) -> Option<&str> {
+    if let Some(target) = release.target_commitish.as_deref().map(str::trim) {
+        if is_commit_sha(target) {
+            return Some(target);
+        }
+    }
+    let body = release.body.as_deref()?;
+    body.split('(').skip(1).find_map(|segment| {
+        let token = segment.split(')').next()?.trim().trim_matches('`');
+        is_commit_sha(token).then_some(token)
+    })
+}
+
+fn resolve_asset(
+    release: &ReleaseJson,
+    wanted: Option<&str>,
+    installer: bool,
+) -> Result<Option<Asset>, ()> {
+    let Some(wanted) = wanted else {
+        return Ok(None);
+    };
+    let named = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let Some(mut found) = named(wanted) else {
+        return Err(());
+    };
+    let setup = installer.then(|| named(&setup_name(wanted)));
+    if let Some(Some(setup)) = setup {
+        found = setup;
+    }
+    // Without a digest the file can't be checked: the page is offered. So
+    // it is for a release that has no installer.
+    let asset = found
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|_| found.size <= LARGEST && !matches!(setup, Some(None)))
+        .map(|sha256| Asset {
+            url: found.browser_download_url.clone(),
+            sha256: sha256.to_ascii_lowercase(),
+            size: found.size,
+            installer,
+        });
+    Ok(asset)
 }
 
 /// Direct download page override when a platform installs via an external package manager/browser.
@@ -224,6 +297,7 @@ fn direct_page(release: &ReleaseJson, os: &str) -> String {
 }
 
 /// Reads GitHub's answer. `None` when there is nothing newer to offer.
+#[cfg(test)]
 fn read_release(
     body: &[u8],
     current: &str,
@@ -244,34 +318,59 @@ fn read_release_for(
     if !newer(&release.tag_name, current) {
         return Ok(None);
     }
-    let asset = match wanted {
-        None => None,
-        // A release still being filled has no program for this computer yet.
-        Some(wanted) => {
-            let named = |name: &str| release.assets.iter().find(|a| a.name == name);
-            let Some(mut found) = named(wanted) else {
-                return Ok(None);
-            };
-            let setup = installer.then(|| named(&setup_name(wanted)));
-            if let Some(Some(setup)) = setup {
-                found = setup;
-            }
-            // Without a digest the file can't be checked: the page is offered. So
-            // it is for a release that has no installer.
-            found
-                .digest
-                .as_deref()
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .filter(|_| found.size <= LARGEST && !matches!(setup, Some(None)))
-                .map(|sha256| Asset {
-                    url: found.browser_download_url.clone(),
-                    sha256: sha256.to_ascii_lowercase(),
-                    size: found.size,
-                    installer,
-                })
-        }
+    // A release still being filled has no program for this computer yet.
+    let Ok(asset) = resolve_asset(&release, wanted, installer) else {
+        return Ok(None);
     };
     let version = release.tag_name.trim_start_matches('v').to_string();
+    let lines = note_lines(release.body.as_deref().unwrap_or_default());
+    let notes = vec![Note {
+        version: version.clone(),
+        lines,
+    }];
+    let page = direct_page(&release, os);
+    Ok(Some(Release {
+        version,
+        page,
+        notes: notes.into_iter().filter(|n| !n.lines.is_empty()).collect(),
+        asset,
+    }))
+}
+
+/// Reads a rolling `nightly` release by comparing its commit against the running build.
+fn read_nightly_release_for(
+    body: &[u8],
+    current_commit: Option<&str>,
+    wanted: Option<&str>,
+    installer: bool,
+    os: &str,
+) -> Result<Option<Release>, String> {
+    let release: ReleaseJson = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    if release.draft {
+        return Ok(None);
+    }
+    let Some(local_commit) = current_commit.filter(|c| is_commit_sha(c)) else {
+        return Ok(None);
+    };
+    let Some(remote_commit) = nightly_commit(&release) else {
+        return Ok(None);
+    };
+    if same_commit(remote_commit, local_commit) {
+        return Ok(None);
+    }
+    let Ok(asset) = resolve_asset(&release, wanted, installer) else {
+        return Ok(None);
+    };
+    if os == "android"
+        && !release
+            .assets
+            .iter()
+            .any(|a| a.name == "apple-music-rust-android.apk")
+    {
+        return Ok(None);
+    }
+    let short = &remote_commit[..7.min(remote_commit.len())];
+    let version = format!("nightly ({short})");
     let lines = note_lines(release.body.as_deref().unwrap_or_default());
     let notes = vec![Note {
         version: version.clone(),
@@ -413,43 +512,123 @@ async fn ask(
     response.error_for_status().map_err(|e| e.to_string())
 }
 
+async fn ask_optional(
+    client: &reqwest::Client,
+    url: String,
+    etag: Option<&HeaderValue>,
+) -> Result<Option<reqwest::Response>, String> {
+    let mut request = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(tag) = etag {
+        request = request.header(IF_NONE_MATCH, tag);
+    }
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    response
+        .error_for_status()
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 async fn check(
     client: &reqwest::Client,
     base: &str,
-    previous: Option<(HeaderValue, Option<Release>)>,
-) -> Result<(Option<Release>, Option<HeaderValue>), String> {
-    let response = ask(
+    previous: Option<(CachedTag, Option<Release>)>,
+) -> Result<(Option<Release>, Option<CachedTag>), String> {
+    check_with(
         client,
-        format!("{base}/latest"),
-        previous.as_ref().map(|(tag, _)| tag),
+        base,
+        previous,
+        BUILD_COMMIT,
+        asset_name(std::env::consts::OS, std::env::consts::ARCH),
+        by_installer(),
+        std::env::consts::OS,
     )
-    .await?;
-    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-        return previous
-            .map(|(tag, release)| (release, Some(tag)))
-            .ok_or_else(|| tr("no public release was found").to_string());
-    }
-    let tag = response.headers().get(ETAG).cloned();
-    let body = response.bytes().await.map_err(|e| e.to_string())?;
-    let wanted = asset_name(std::env::consts::OS, std::env::consts::ARCH);
-    let Some(mut release) = read_release(&body, VERSION, wanted, by_installer())? else {
-        return Ok((None, tag));
+    .await
+}
+
+async fn check_with(
+    client: &reqwest::Client,
+    base: &str,
+    previous: Option<(CachedTag, Option<Release>)>,
+    current_commit: Option<&str>,
+    wanted: Option<&str>,
+    installer: bool,
+    os: &str,
+) -> Result<(Option<Release>, Option<CachedTag>), String> {
+    let latest_etag = previous
+        .as_ref()
+        .filter(|(tag, _)| tag.source == CacheSource::Latest)
+        .map(|(tag, _)| &tag.etag);
+    let latest_response = ask_optional(client, format!("{base}/latest"), latest_etag).await?;
+    let (latest_found, latest_tag) = match latest_response {
+        None => (false, None),
+        Some(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
+            let (tag, release) = previous
+                .as_ref()
+                .filter(|(tag, _)| tag.source == CacheSource::Latest)
+                .cloned()
+                .ok_or_else(|| tr("no public release was found").to_string())?;
+            if let Some(release) = release {
+                return Ok((Some(release), Some(tag)));
+            }
+            (true, Some(tag))
+        }
+        Some(response) => {
+            let tag = response.headers().get(ETAG).cloned().map(|etag| CachedTag {
+                source: CacheSource::Latest,
+                etag,
+            });
+            let body = response.bytes().await.map_err(|e| e.to_string())?;
+            if let Some(mut release) = read_release_for(&body, VERSION, wanted, installer, os)? {
+                let notes = async {
+                    let list = ask(client, format!("{base}?per_page=30"), None).await?;
+                    let body = list.bytes().await.map_err(|e| e.to_string())?;
+                    read_notes(&body, VERSION, &release.version)
+                }
+                .await;
+                match notes {
+                    Ok(notes) => release.notes = notes,
+                    Err(error) => {
+                        // Leave the validator out so missing notes can be retried.
+                        tracing::info!(%error, "earlier release notes not read");
+                        return Ok((Some(release), None));
+                    }
+                }
+                return Ok((Some(release), tag));
+            }
+            (true, tag)
+        }
     };
-    let notes = async {
-        let list = ask(client, format!("{base}?per_page=30"), None).await?;
-        let body = list.bytes().await.map_err(|e| e.to_string())?;
-        read_notes(&body, VERSION, &release.version)
-    }
-    .await;
-    match notes {
-        Ok(notes) => release.notes = notes,
-        Err(error) => {
-            // Leave the validator out so missing notes can be retried.
-            tracing::info!(%error, "earlier release notes not read");
-            return Ok((Some(release), None));
+
+    let nightly_etag = previous
+        .as_ref()
+        .filter(|(tag, _)| tag.source == CacheSource::Nightly)
+        .map(|(tag, _)| &tag.etag);
+    let nightly_response =
+        ask_optional(client, format!("{base}/tags/nightly"), nightly_etag).await?;
+    match nightly_response {
+        None if !latest_found => Err(tr("no public release was found").to_string()),
+        None => Ok((None, latest_tag)),
+        Some(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
+            let (tag, release) = previous
+                .filter(|(tag, _)| tag.source == CacheSource::Nightly)
+                .ok_or_else(|| tr("no public release was found").to_string())?;
+            Ok((release, Some(tag)))
+        }
+        Some(response) => {
+            let tag = response.headers().get(ETAG).cloned().map(|etag| CachedTag {
+                source: CacheSource::Nightly,
+                etag,
+            });
+            let body = response.bytes().await.map_err(|e| e.to_string())?;
+            let release = read_nightly_release_for(&body, current_commit, wanted, installer, os)?;
+            Ok((release, tag))
         }
     }
-    Ok((Some(release), tag))
 }
 
 /// `program` with `.ending` after its whole name.
@@ -1041,6 +1220,124 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(mac.page, "https://github.com/o/r/releases/tag/v0.4.0");
+    }
+
+    #[test]
+    fn nightly_release_compares_commit_and_links_android_apk() {
+        let nightly = br#"{"tag_name":"nightly","target_commitish":"abcdef1234567890abcdef1234567890abcdef12","html_url":"https://github.com/o/r/releases/tag/nightly","body":"Automated build from `main` (abcdef1).","assets":[{"name":"apple-music-rust-android.apk","size":10,"browser_download_url":"https://github.com/o/r/releases/download/nightly/apple-music-rust-android.apk","digest":null}]}"#;
+        let newer_available = read_nightly_release_for(
+            nightly,
+            Some("11aa986cdba4f493e757c8cae97c80f9a60b3352"),
+            None,
+            false,
+            "android",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(newer_available.version, "nightly (abcdef1)");
+        assert_eq!(
+            newer_available.page,
+            "https://github.com/o/r/releases/download/nightly/apple-music-rust-android.apk"
+        );
+
+        // Same commit (full or 7-char prefix) is treated as already up to date.
+        assert_eq!(
+            read_nightly_release_for(
+                nightly,
+                Some("abcdef1234567890abcdef1234567890abcdef12"),
+                None,
+                false,
+                "android"
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            read_nightly_release_for(nightly, Some("ABCDEF1"), None, false, "android").unwrap(),
+            None
+        );
+        // Without a known compiled commit, nightly never nags.
+        assert_eq!(
+            read_nightly_release_for(nightly, None, None, false, "android").unwrap(),
+            None
+        );
+        // Body fallback parses the commit SHA when `target_commitish` is a branch name.
+        let branch_target = br#"{"tag_name":"nightly","target_commitish":"main","html_url":"https://github.com/o/r/releases/tag/nightly","body":"Automated build from `main` (fedcba9).","assets":[{"name":"apple-music-rust-android.apk","size":10,"browser_download_url":"https://github.com/o/r/releases/download/nightly/apple-music-rust-android.apk","digest":null}]}"#;
+        let from_body = read_nightly_release_for(
+            branch_target,
+            Some("11aa986cdba4f493e757c8cae97c80f9a60b3352"),
+            None,
+            false,
+            "android",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(from_body.version, "nightly (fedcba9)");
+        // Without the APK uploaded yet on Android, nightly waits until publish finishes.
+        let without_apk = br#"{"tag_name":"nightly","target_commitish":"abcdef1","html_url":"https://github.com/o/r/releases/tag/nightly","body":"Automated build from `main` (abcdef1).","assets":[]}"#;
+        assert_eq!(
+            read_nightly_release_for(without_apk, Some("11aa986"), None, false, "android").unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn check_falls_back_to_nightly_when_latest_is_missing_and_caches_etag() {
+        let http = local_client();
+        let nightly = r#"{"tag_name":"nightly","target_commitish":"abcdef1234567890abcdef1234567890abcdef12","html_url":"https://github.com/o/r/releases/tag/nightly","body":"Automated build from `main` (abcdef1).","assets":[{"name":"apple-music-rust-android.apk","size":10,"browser_download_url":"https://github.com/o/r/releases/download/nightly/apple-music-rust-android.apk","digest":null}]}"#.to_string();
+        let (url, server) = replies(vec![
+            ("404 Not Found", String::new()),
+            ("200 OK", nightly),
+            ("404 Not Found", String::new()),
+            ("304 Not Modified", String::new()),
+        ])
+        .await;
+        let (found, tag) = check_with(&http, &url, None, Some("11aa986"), None, false, "android")
+            .await
+            .unwrap();
+        assert_eq!(found.as_ref().unwrap().version, "nightly (abcdef1)");
+        assert_eq!(
+            found.as_ref().unwrap().page,
+            "https://github.com/o/r/releases/download/nightly/apple-music-rust-android.apk"
+        );
+        let previous = Some((tag.clone().unwrap(), found.clone()));
+        let (found_again, tag_again) = check_with(
+            &http,
+            &url,
+            previous,
+            Some("11aa986"),
+            None,
+            false,
+            "android",
+        )
+        .await
+        .unwrap();
+        assert_eq!(found_again, found);
+        assert_eq!(tag_again, tag);
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("get /latest "));
+        assert!(requests[1].starts_with("get /tags/nightly "));
+        assert!(!requests[1].contains("if-none-match:"));
+        assert!(requests[2].starts_with("get /latest "));
+        assert!(!requests[2].contains("if-none-match:"));
+        assert!(requests[3].starts_with("get /tags/nightly "));
+        assert!(requests[3].contains("if-none-match: \"one\""));
+    }
+
+    #[tokio::test]
+    async fn check_reports_error_when_neither_latest_nor_nightly_exists() {
+        let http = local_client();
+        let (url, server) = replies(vec![
+            ("404 Not Found", String::new()),
+            ("404 Not Found", String::new()),
+        ])
+        .await;
+        assert!(
+            check_with(&http, &url, None, Some("11aa986"), None, false, "android")
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
     }
 
     #[test]
