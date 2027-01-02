@@ -66,6 +66,7 @@ fn is_inside(screen: &Screen) -> bool {
             | Screen::DownloadedGroup(_)
             | Screen::Queue
             | Screen::Lyrics
+            | Screen::ListeningCalendar
             | Screen::Diagnostics
     )
 }
@@ -489,6 +490,7 @@ mod tests {
         for screen in [
             Screen::Queue,
             Screen::Lyrics,
+            Screen::ListeningCalendar,
             Screen::Album("1".into()),
             Screen::Playlist("2".into()),
         ] {

@@ -1,6 +1,8 @@
 //! What the Settings and Account pages ask for: folders, room on the disk,
 //! listening counts.
 
+pub(crate) mod calendar;
+
 use crate::lang::{fill, tr};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -122,6 +124,7 @@ impl App {
         self.listening_request = self.listening_request.wrapping_add(1);
         self.listening = None;
         self.listening_week = None;
+        self.calendar.clear();
     }
 
     /// Opens the song of now again, to go on with it in another format. What
@@ -144,6 +147,7 @@ impl App {
         };
         let keys = self.services.key_source.clone();
         let cache = self.services.ram_cache.clone();
+        let choice = self.preload_context().choice();
         Task::perform(
             async move {
                 let opened = am_applemusic::AppleTrackSource::open(
@@ -151,7 +155,7 @@ impl App {
                     &id,
                     keys,
                     None,
-                    format,
+                    choice,
                     None,
                     Some(cache),
                 );

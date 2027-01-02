@@ -10,6 +10,7 @@ description = "rust-glass desktop user interface."
 [dependencies]
 am-core.workspace = true
 am-audio.workspace = true
+am-sing.workspace = true
 am-catalog.workspace = true
 am-config.workspace = true
 am-db.workspace = true
@@ -20,15 +21,14 @@ am-cloudsync.workspace = true
 am-auth.workspace = true
 am-connect.workspace = true
 am-platform.workspace = true
+am-fonts.workspace = true
 am-output.workspace = true
 chrono.workspace = true
 sys-locale = "0.3"
 image.workspace = true
-lzfse_rust.workspace = true
 miniz_oxide.workspace = true
 # The request signature Last.fm requires.
 md5 = "0.7"
-plist.workspace = true
 rand.workspace = true
 futures-util.workspace = true
 rust-glass.workspace = true
@@ -100,9 +100,11 @@ windows = { workspace = true, features = [
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_UI_Controls_Dialogs",
     "Win32_System_Registry",

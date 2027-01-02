@@ -469,6 +469,28 @@ pub enum InterfaceStyle {
     Golden,
 }
 
+/// Which graphics card draws the window, on computers with two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GraphicsCard {
+    /// The integrated one on Windows and macOS, the dedicated one on Linux.
+    #[default]
+    Auto,
+    Integrated,
+    Dedicated,
+}
+
+impl GraphicsCard {
+    /// Whether the card that uses less power is asked for.
+    pub fn low_power(self) -> bool {
+        match self {
+            Self::Auto => !cfg!(target_os = "linux"),
+            Self::Integrated => true,
+            Self::Dedicated => false,
+        }
+    }
+}
+
 /// The buttons that close, minimise and maximise the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -482,14 +504,24 @@ pub enum WindowButtons {
     System,
 }
 
-/// The corners of the window on Windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The corners of the window on Windows and Linux.
+/// Windows starts on Round. Linux starts on Square, the look it already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Corners {
-    #[default]
     Round,
     Soft,
     Square,
+}
+
+impl Default for Corners {
+    fn default() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::Square
+        } else {
+            Self::Round
+        }
+    }
 }
 
 /// Distance travelled per step on a mouse wheel.
@@ -536,6 +568,16 @@ pub enum SongButton {
     Last,
 }
 
+/// Where a song goes in the playlist it is added to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaylistPlace {
+    #[default]
+    End,
+    Start,
+    Random,
+}
+
 /// Visibility only. The queue, keyboard shortcuts and playback modes are independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -551,6 +593,9 @@ pub struct PlayerButtons {
     pub queue: bool,
     pub lyrics: bool,
     pub connect: bool,
+    /// The shortcut in the bar. Keyboard and menu access stay available.
+    #[serde(skip_serializing_if = "is_true")]
+    pub mini_player: bool,
 }
 
 impl Default for PlayerButtons {
@@ -567,6 +612,7 @@ impl Default for PlayerButtons {
             queue: true,
             lyrics: true,
             connect: true,
+            mini_player: true,
         }
     }
 }
@@ -586,6 +632,7 @@ impl PlayerButtons {
         queue: true,
         lyrics: true,
         connect: true,
+        mini_player: true,
     };
 
     fn is_few(&self) -> bool {
@@ -794,6 +841,12 @@ pub struct UiConfig {
     /// Playlists whose main action starts a shuffled queue on this device.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub shuffle_playlists: std::collections::BTreeSet<String>,
+    /// The place chosen the last time a song was added to a playlist.
+    #[serde(skip_serializing_if = "is_default")]
+    pub playlist_place: PlaylistPlace,
+    /// The last playlists changed here, by id, the latest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_playlists: Vec<String>,
     #[serde(skip_serializing_if = "is_default")]
     pub song_sort: SongSort,
     #[serde(skip_serializing_if = "is_default")]
@@ -831,6 +884,9 @@ pub struct UiConfig {
     pub glass: GlassClarity,
     #[serde(skip_serializing_if = "is_default")]
     pub window_buttons: WindowButtons,
+    /// Applied when the app starts.
+    #[serde(skip_serializing_if = "is_default")]
+    pub graphics: GraphicsCard,
     #[serde(skip_serializing_if = "is_default")]
     pub corners: Corners,
     /// Show artwork beside album and playlist titles in wide windows.
@@ -891,6 +947,8 @@ impl Default for UiConfig {
             row_height: 36.0,
             playlist_sort: Default::default(),
             shuffle_playlists: Default::default(),
+            playlist_place: PlaylistPlace::default(),
+            recent_playlists: Vec::new(),
             song_sort: SongSort::default(),
             album_sort: AlbumSort::default(),
             hidden_sidebar: Default::default(),
@@ -906,6 +964,7 @@ impl Default for UiConfig {
             design: DesignStyle::default(),
             glass: GlassClarity::default(),
             window_buttons: WindowButtons::default(),
+            graphics: GraphicsCard::default(),
             corners: Corners::default(),
             square_covers: false,
             queue_sidebar: false,
@@ -938,6 +997,18 @@ pub enum DiscordPause {
     Hide,
     Brief,
     Extended,
+    Always,
+}
+
+/// Which Discord gets the activity when several are open.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordClient {
+    #[default]
+    Any,
+    Stable,
+    Ptb,
+    Canary,
 }
 
 /// The text on the two lines of a Discord listening activity.
@@ -955,6 +1026,7 @@ pub enum DiscordFormat {
 #[serde(default, deny_unknown_fields)]
 pub struct DiscordConfig {
     pub enabled: bool,
+    pub client: DiscordClient,
     pub application_id: String,
     pub display: DiscordDisplay,
     pub paused: DiscordPause,
@@ -969,14 +1041,25 @@ pub struct DiscordConfig {
     pub excluded_songs: String,
     pub excluded_artists: String,
     pub artwork: bool,
+    /// The title of the album under the two lines, along with its cover.
+    pub album_title: bool,
+    /// The mark of Apple Music on the corner of the cover.
+    pub logo: bool,
     pub progress: bool,
     pub link: bool,
+    pub artist_link: bool,
+    /// The composer in place of the artist, for classical music.
+    pub composer: bool,
+    /// The words being sung, in place of the title of the album.
+    pub lyrics: bool,
+    pub lyrics_in_breaks: bool,
 }
 
 impl Default for DiscordConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            client: DiscordClient::default(),
             application_id: String::new(),
             display: DiscordDisplay::default(),
             paused: DiscordPause::default(),
@@ -990,8 +1073,14 @@ impl Default for DiscordConfig {
             excluded_songs: String::new(),
             excluded_artists: String::new(),
             artwork: true,
+            album_title: true,
+            logo: true,
             progress: true,
             link: true,
+            artist_link: false,
+            composer: true,
+            lyrics: false,
+            lyrics_in_breaks: false,
         }
     }
 }
@@ -1012,6 +1101,10 @@ pub struct ConnectConfig {
     /// 0 for any free one.
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub port: u16,
+    /// Other programs of the same user on this computer can see and change the
+    /// favourite and start playlists. Apart from `enabled`: no network.
+    #[serde(skip_serializing_if = "is_off")]
+    pub local_programs: bool,
 }
 
 /// Whole configuration document.
@@ -1278,6 +1371,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_moving_sound_is_written_and_read_back() {
+        use am_core::orbit::{Orbit, Path};
+        let mut audio = AudioConfig::default();
+        let effect = am_core::effect::Effect {
+            orbit: Orbit::new(Path::Circle, 9.0, 1.0),
+            ..am_core::effect::Effect::new(0.9, 0.2)
+        };
+        audio.effect = effect;
+        audio.effects = vec![am_core::effect::SavedEffect {
+            name: "Mine".into(),
+            effect,
+        }];
+        let written = toml::to_string_pretty(&audio).expect("toml");
+        let read: AudioConfig = toml::from_str(&written).expect("config");
+        assert_eq!((read.effect, read.effects), (audio.effect, audio.effects));
+    }
+
+    #[test]
     fn each_look_keeps_its_own_player_buttons() {
         let mut config = Config::default();
         let text = toml::to_string(&config).unwrap();
@@ -1293,6 +1404,22 @@ mod tests {
     }
 
     #[test]
+    fn mini_player_button_follows_the_look_without_changing_the_window() {
+        let mut cfg: Config = toml::from_str("[ui.player_buttons]\nqueue = false\n").unwrap();
+        assert!(cfg.ui.bar_buttons().mini_player);
+        assert!(!toml::to_string(&cfg).unwrap().contains("mini_player ="));
+        let mut buttons = cfg.ui.bar_buttons();
+        buttons.mini_player = false;
+        cfg.ui.set_bar_buttons(buttons);
+        cfg.ui.interface = InterfaceStyle::Golden;
+        assert!(cfg.ui.bar_buttons().mini_player);
+        assert_eq!(cfg.ui.mini_player, MiniPlayerConfig::default());
+        let mut restored: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        restored.ui.interface = InterfaceStyle::Classic;
+        assert_eq!(restored.ui.bar_buttons(), buttons);
+    }
+
+    #[test]
     fn defaults_are_sane() {
         let cfg = Config::default();
         assert!(!cfg.audio.clone().normalized().1);
@@ -1304,6 +1431,19 @@ mod tests {
         assert!(!cfg.apple_music.clone().normalized().1);
         assert_eq!(cfg.audio.equalizer_preset, EqualizerPreset::None);
         assert_eq!(cfg.audio.volume_step, 0.05);
+    }
+
+    #[test]
+    fn linux_starts_with_square_window_corners() {
+        let cfg = Config::default();
+        if cfg!(target_os = "linux") {
+            assert_eq!(cfg.ui.corners, Corners::Square);
+        } else {
+            assert_eq!(cfg.ui.corners, Corners::Round);
+        }
+        let older: Config = toml::from_str("[ui]").expect("older config");
+        assert_eq!(older.ui.corners, Corners::default());
+        assert!(!toml::to_string(&cfg).expect("save").contains("corners"));
     }
 
     #[test]
@@ -1557,6 +1697,13 @@ mod tests {
         let text = toml::to_string(&config).unwrap();
         assert!(!text.contains("immersive"));
         assert!(!text.contains("show_remaining_time") && !text.contains("mouse_buttons"));
+        assert!(!text.contains("playlist_place") && !text.contains("recent_playlists"));
+        config.ui.playlist_place = PlaylistPlace::Random;
+        config.ui.recent_playlists = vec!["p.one".into(), "db:2".into()];
+        let saved = toml::to_string(&config).unwrap();
+        assert!(saved.contains("playlist_place = \"random\""));
+        assert_eq!(toml::from_str::<Config>(&saved).unwrap(), config);
+        config = Config::default();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
         assert!(!text.contains("format =") && !text.contains("mix_length"));
         config.apple_music.format = AudioFormat::Dolby;

@@ -12,8 +12,9 @@ const HISTORY: &str = "side-history-rows";
 
 const MAX_WIDTH: f32 = 360.0;
 // Leave 620 points for the bar, including its two 10-point insets.
+const CONTENT: f32 = 28.0 + crate::theme::spacing::XL + 620.0;
 fn min_page() -> f32 {
-    crate::theme::sidebar_width() + 28.0 + crate::theme::spacing::XL + 620.0
+    (crate::theme::sidebar_width() + CONTENT).max(crate::theme::DESKTOP_WIDTH)
 }
 const MIN_PANE: f32 = 292.0;
 // Critical damping keeps the boundary on its side of each layout threshold.
@@ -44,6 +45,15 @@ pub(in crate::glass) struct Layout {
 }
 
 impl Sidebar {
+    /// Widening the library must not dismiss an open queue in the middle of a drag.
+    pub(in crate::glass) fn library_limit(&self, screen: Vec2) -> f32 {
+        if self.open && screen.x >= crate::theme::DESKTOP_WIDTH + MIN_PANE && screen.y >= 320.0 {
+            screen.x - MIN_PANE - CONTENT
+        } else {
+            (screen.x - CONTENT).max(crate::theme::SIDEBAR_WIDTH)
+        }
+    }
+
     /// Lay out the pane at its final width, then reveal it from the right.
     /// Only the visible part is reserved by the page and the player.
     pub(in crate::glass) fn layout(
@@ -93,7 +103,8 @@ impl Sidebar {
         {
             ctx.request_repaint();
         }
-        if still {
+        // In the macOS 27 look the page turn moves the page of the queue.
+        if still || crate::theme::golden() {
             self.page = Spring::new(queue);
         } else if self.page.step(queue, SETTLE, ctx.dt) {
             ctx.request_repaint();
@@ -406,6 +417,27 @@ mod tests {
     }
 
     #[test]
+    fn the_library_divider_keeps_an_open_queue_and_a_full_player() {
+        let mut ctx = Context::new();
+        ctx.theme.reduce_motion = true;
+        let mut panel = Sidebar::default();
+        step(&mut ctx, &mut panel, 1440., false);
+        assert!(panel.toggle());
+        for width in [1192., 1200., 1280., 1440., 3440., 5120.] {
+            let limit = panel.library_limit(vec2(width, 720.));
+            for wanted in [184_f32, 208., 240., 420.] {
+                crate::theme::place_sidebar(wanted.min(limit));
+                let layout = step(&mut ctx, &mut panel, width, false);
+                let page = Metrics::new(width - layout.reserved, 720.);
+                assert!(panel.visible() && layout.reserved >= MIN_PANE);
+                assert!(page.sidebar && page.player_width >= 620.);
+                assert!(page.player_x + page.player_width <= width - layout.reserved);
+            }
+        }
+        crate::theme::set_interface(am_config::InterfaceStyle::Classic);
+    }
+
+    #[test]
     fn opening_can_reverse_and_stops_requesting_frames() {
         let mut ctx = Context::new();
         let mut panel = Sidebar::default();
@@ -433,6 +465,10 @@ mod tests {
         }
         let page = step(&mut ctx, &mut panel, 390., true);
         assert!(page.page_offset > 0. && page.opacity < 1.);
+        crate::theme::set_interface(am_config::InterfaceStyle::Golden);
+        let page = step(&mut ctx, &mut panel, 390., true);
+        assert_eq!((page.page_offset, page.opacity), (0., 1.));
+        crate::theme::set_interface(am_config::InterfaceStyle::Classic);
         ctx.theme.reduce_motion = true;
         assert_eq!(step(&mut ctx, &mut panel, 390., false).page_offset, 0.);
     }

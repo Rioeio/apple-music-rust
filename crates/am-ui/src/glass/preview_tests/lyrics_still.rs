@@ -32,3 +32,18 @@ async fn a_paused_lyrics_page_stays_still() {
     host.step(&mut app, 5.0, &[]);
     assert!(host.pixels() == before, "the background moved");
 }
+
+#[tokio::test]
+#[ignore = "requires a GPU"]
+async fn only_the_lyrics_page_limits_the_frame_rate() {
+    let mut app = preview_app(services().await);
+    let shared = app.app.clone();
+    let mut host = Headless::new(1280, 800, 1.0).expect("GPU headless renderer");
+    app.setup(&mut host.ctx);
+    for (screen, cap) in [(Screen::Lyrics, Some(60)), (Screen::Home, None)] {
+        shared.lock().screen = screen;
+        host.step(&mut app, 1.0 / 60.0, &[]);
+        host.step(&mut app, 1.0 / 60.0, &[]);
+        assert_eq!(host.ctx.frame_cap(), cap);
+    }
+}

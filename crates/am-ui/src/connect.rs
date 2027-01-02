@@ -156,6 +156,11 @@ impl ConnectState {
             .map_or_else(|| tr("Remote device").into(), |device| device.name.clone())
     }
 
+    /// Something in the settings of the integrations changed.
+    pub fn touch(&mut self) {
+        self.changes += 1;
+    }
+
     pub fn fingerprint(&self) -> u64 {
         self.changes
     }
@@ -851,7 +856,7 @@ impl App {
             shuffle: self.shuffle,
             repeat: repeat_mode(self.repeat),
             quality: self.path.source,
-            bit_perfect: self.path.is_bit_perfect(),
+            bit_perfect: self.is_bit_perfect(),
             output: self.output_label(),
         }
     }

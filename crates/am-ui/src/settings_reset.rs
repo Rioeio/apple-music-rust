@@ -36,6 +36,9 @@ impl App {
         match page {
             Page::General => {
                 let mut tasks = Vec::new();
+                if before.ui.graphics != ui.graphics {
+                    tasks.push(self.update(Message::SetGraphicsCard(ui.graphics)));
+                }
                 if before.audio.resume_last_queue != audio.resume_last_queue {
                     tasks.push(self.update(Message::ToggleResume));
                 }
@@ -52,6 +55,7 @@ impl App {
             }
             Page::Appearance => {
                 self.services.config.lock().ui.hidden_sidebar.clear();
+                self.sidebar_width = None;
                 let theme = if ui.follow_system_theme {
                     Appearance::System
                 } else if ui.dark {

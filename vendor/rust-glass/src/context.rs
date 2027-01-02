@@ -171,6 +171,10 @@ struct Hit {
     scroll: u8,
 }
 
+pub(crate) fn background_id() -> Id {
+    Id::new("background")
+}
+
 struct Layer {
     id: Id,
     order: Order,
@@ -326,10 +330,14 @@ pub struct Context {
     pub zoom: f32,
     /// Color behind everything.
     pub clear_color: Color,
+    /// Corner radius of the window, in points. `0` keeps the window square.
+    pub window_corner: f32,
     /// How far glass may be simplified to keep up with the display. Windows
     /// start with [`Quality::Auto`](crate::Quality::Auto), which steps down
     /// only on a GPU that cannot keep up.
     pub quality: crate::Quality,
+    /// The most frames a second the window may draw, asked for by this frame.
+    frame_cap: Option<u32>,
     /// Bars and panels are plain surfaces. Glass has to draw the page below it first and then
     /// blur it, which takes the GPU of a TV longer than the page itself.
     pub solid_glass: bool,
@@ -509,6 +517,8 @@ impl Context {
             wheel_multiplier: 1.0,
             zoom: 1.0,
             clear_color: Color::gray(0.85),
+            window_corner: 0.0,
+            frame_cap: None,
             quality: crate::Quality::Auto,
             solid_glass: false,
             cursor: Cursor::Default,
@@ -586,6 +596,17 @@ impl Context {
         }
     }
 
+    /// Draws at most `fps` frames a second for as long as this is called in
+    /// every frame: for a page that is costly to draw and needs no more.
+    pub fn cap_frame_rate(&mut self, fps: u32) {
+        self.frame_cap = Some(self.frame_cap.map_or(fps, |old| old.min(fps)));
+    }
+
+    /// The limit set with [`Self::cap_frame_rate`] in this frame.
+    pub fn frame_cap(&self) -> Option<u32> {
+        self.frame_cap
+    }
+
     // ----- frame -----
 
     /// Starts a frame of `size` points at `pixels_per_point`, `time` seconds after
@@ -617,6 +638,7 @@ impl Context {
         self.repaint = false;
         self.relayout = false;
         self.repaint_at = None;
+        self.frame_cap = None;
         self.hidden = 0;
         self.ime_area = None;
         self.typed_kind = TypedKind::Text;
@@ -794,6 +816,7 @@ impl Context {
         let a = self.light.value;
         let d = &mut self.paint.data;
         d.clear = self.clear_color.to_array();
+        d.corner = self.window_corner.max(0.0) * self.pixels_per_point;
         d.light = [a.sin(), -a.cos()];
         d.time = self.time as f32;
         d.ppp = self.pixels_per_point;
@@ -1280,6 +1303,11 @@ impl Context {
         self.layers[i].z = self.z_top;
     }
 
+    /// Puts layer `i` behind the others of its order, until the next click on it.
+    pub(crate) fn lower_layer(&mut self, i: usize) {
+        self.layers[i].z = 0;
+    }
+
     /// Returns the index of the layer `id`, created on first use. Layers draw in
     /// [`Order`], and within an order the one used or clicked last is on top.
     pub fn layer(&mut self, id: Id, order: Order) -> usize {
@@ -1335,9 +1363,15 @@ impl Context {
         }
     }
 
+    /// The layer of `id`, if something was painted there in this frame or the
+    /// one before.
+    pub(crate) fn layer_of(&self, id: Id) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id && l.used + 1 >= self.frame)
+    }
+
     /// Returns a painter for the whole window, behind all widgets.
     pub fn background(&mut self) -> Painter<'_> {
-        let l = self.layer(Id::new("background"), Order::Background);
+        let l = self.layer(background_id(), Order::Background);
         // The scene texture is padded; cover that too.
         let r = self.screen.expand(64.0);
         self.painter(l, r)

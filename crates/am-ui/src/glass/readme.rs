@@ -1065,6 +1065,7 @@ async fn artist() {
         favourite: Some(true),
         genre: Some("Electronic".into()),
         featured: Some(Featured {
+            latest: true,
             card: card(3),
             date: "2026-04-24".into(),
             tracks: Some(11),

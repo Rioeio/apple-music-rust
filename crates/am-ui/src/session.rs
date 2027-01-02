@@ -57,6 +57,7 @@ pub enum SidebarSection {
 fn saved_screen<S: serde::Serializer>(screen: &Screen, serializer: S) -> Result<S::Ok, S::Error> {
     match screen {
         Screen::SmartPlaylist(_) => Screen::Playlists.serialize(serializer),
+        Screen::ListeningCalendar => Screen::History.serialize(serializer),
         _ => screen.serialize(serializer),
     }
 }
@@ -112,6 +113,9 @@ impl HistoryLimit {
 pub struct SessionState {
     /// Logical client size, in the same units used by rust-glass `Options`.
     pub window_size: Option<(f32, f32)>,
+    /// Preferred width in layout points. None follows the selected look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u16>,
     /// Last visible page, restored together with the player.
     #[serde(serialize_with = "saved_screen")]
     pub screen: Screen,
@@ -149,12 +153,16 @@ pub struct SessionState {
     #[serde(skip_serializing_if = "HistoryLimit::forever")]
     pub history_limit: HistoryLimit,
     pub collapsed_sections: std::collections::BTreeSet<SidebarSection>,
+    /// Not one of the sections: builds without it could not read the session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pins_closed: bool,
 }
 
 impl Default for SessionState {
     fn default() -> Self {
         Self {
             window_size: None,
+            sidebar_width: None,
             screen: Screen::Home,
             queue: Vec::new(),
             queue_entries: Default::default(),
@@ -174,6 +182,7 @@ impl Default for SessionState {
             history_mode: HistoryMode::default(),
             history_limit: HistoryLimit::default(),
             collapsed_sections: Default::default(),
+            pins_closed: false,
         }
     }
 }
@@ -391,6 +400,7 @@ mod tests {
     fn state_round_trips_and_repairs_the_queue_index() {
         let state = SessionState {
             window_size: Some((1200.0, 800.0)),
+            sidebar_width: Some(310),
             screen: Screen::Playlist("p.1".into()),
             queue_index: 99,
             space_artists: true,
@@ -404,6 +414,7 @@ mod tests {
         let decoded: SessionState = serde_json::from_str(&encoded).expect("deserialize");
         let decoded = decoded.normalized();
         assert_eq!(decoded.window_size, state.window_size);
+        assert_eq!(decoded.sidebar_width, Some(310));
         assert_eq!(decoded.screen, state.screen);
         assert_eq!(decoded.collapsed_sections, state.collapsed_sections);
         assert!(decoded.space_artists);
@@ -454,6 +465,7 @@ mod tests {
         )
         .expect("old state");
         assert_eq!(decoded.window_size, Some((800.0, 600.0)));
+        assert_eq!(decoded.sidebar_width, None);
         assert_eq!(decoded.screen, Screen::Home);
         assert!(decoded.collapsed_sections.is_empty());
     }
