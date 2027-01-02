@@ -48,7 +48,15 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Build the package
-        run: ./scripts/package-android.sh
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            export ANDROID_KEYSTORE="${RUNNER_TEMP}/release.keystore"
+          fi
+          ./scripts/package-android.sh
 
       - name: Build the package for the emulator
         run: ANDROID_X86=1 ./scripts/package-android.sh

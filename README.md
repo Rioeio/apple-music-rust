@@ -312,10 +312,16 @@ A fair question for anything that asks for your Apple password. Here is what the
 
 ### Download
 
-Take the file for your system from the [latest release](https://github.com/cheditx/apple-music-rust/releases/latest).
+Take the file for your system from the [latest release](https://github.com/Rioeio/apple-music-rust/releases/latest) or the rolling [`nightly` build](https://github.com/Rioeio/apple-music-rust/releases/tag/nightly) (automatically built on every push to `main`).
+
+Direct `nightly` (`main`) downloads:
+- **Android APK:** [`apple-music-rust-android.apk`](https://github.com/Rioeio/apple-music-rust/releases/download/nightly/apple-music-rust-android.apk)
+- **Windows installer:** [`apple-music-rust-windows-x64-setup.exe`](https://github.com/Rioeio/apple-music-rust/releases/download/nightly/apple-music-rust-windows-x64-setup.exe)
+- **Windows standalone:** [`apple-music-rust-windows-x64.exe`](https://github.com/Rioeio/apple-music-rust/releases/download/nightly/apple-music-rust-windows-x64.exe)
 
 | System | File | How to start it |
 |---|---|---|
+| **Android** (phones, tablets, TVs) | `apple-music-rust-android.apk` | Tap the APK to install it (enable *Install unknown apps* if prompted) |
 | **Windows 10 and 11**, with an installer | `windows-x64-setup.exe` | Double-click it. Windows asks for administrator rights, and you choose the folder. It adds the app to the Start menu and to *Installed apps*. Removing it there leaves your settings and downloads |
 | **Windows 10 and 11**, one file | `windows-x64.exe` | Double-click it: there is nothing to install. If it doesn't open from Downloads, copy it to another folder and open the copy |
 | **Windows 11 on ARM**, such as Snapdragon laptops | `windows-arm64-setup.exe` or `windows-arm64.exe` | The same |

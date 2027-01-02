@@ -207,12 +207,36 @@ struct AssetJson {
     digest: Option<String>,
 }
 
+/// Direct download page override when a platform installs via an external package manager/browser.
+fn direct_page(release: &ReleaseJson, os: &str) -> String {
+    if os == "android" {
+        if let Some(apk) = release
+            .assets
+            .iter()
+            .find(|a| a.name == "apple-music-rust-android.apk")
+        {
+            return apk.browser_download_url.clone();
+        }
+    }
+    release.html_url.clone()
+}
+
 /// Reads GitHub's answer. `None` when there is nothing newer to offer.
 fn read_release(
     body: &[u8],
     current: &str,
     wanted: Option<&str>,
     installer: bool,
+) -> Result<Option<Release>, String> {
+    read_release_for(body, current, wanted, installer, std::env::consts::OS)
+}
+
+fn read_release_for(
+    body: &[u8],
+    current: &str,
+    wanted: Option<&str>,
+    installer: bool,
+    os: &str,
 ) -> Result<Option<Release>, String> {
     let release: ReleaseJson = serde_json::from_slice(body).map_err(|e| e.to_string())?;
     if !newer(&release.tag_name, current) {
@@ -251,9 +275,10 @@ fn read_release(
         version: version.clone(),
         lines,
     }];
+    let page = direct_page(&release, os);
     Ok(Some(Release {
         version,
-        page: release.html_url,
+        page,
         notes: notes.into_iter().filter(|n| !n.lines.is_empty()).collect(),
         asset,
     }))
@@ -998,6 +1023,22 @@ mod tests {
         assert_eq!(read_release(&body, "0.2.0", windows, false).unwrap(), None);
         let arm = asset_name("windows", "aarch64");
         assert_eq!(read_release(&body, "0.1.4", arm, false).unwrap(), None);
+    }
+
+    #[test]
+    fn android_update_opens_direct_apk_when_present() {
+        let with_apk = br#"{"tag_name":"v0.4.0","html_url":"https://github.com/o/r/releases/tag/v0.4.0","assets":[{"name":"apple-music-rust-android.apk","size":10,"browser_download_url":"https://github.com/o/r/releases/download/v0.4.0/apple-music-rust-android.apk","digest":null}]}"#;
+        let found = read_release_for(with_apk, "0.3.3", None, false, "android")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found.page,
+            "https://github.com/o/r/releases/download/v0.4.0/apple-music-rust-android.apk"
+        );
+        let mac = read_release_for(with_apk, "0.3.3", None, false, "macos")
+            .unwrap()
+            .unwrap();
+        assert_eq!(mac.page, "https://github.com/o/r/releases/tag/v0.4.0");
     }
 
     #[test]
