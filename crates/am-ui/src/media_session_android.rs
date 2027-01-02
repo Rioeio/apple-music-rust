@@ -189,15 +189,17 @@ fn push_to_java(shown: Option<&Shown>, metadata_changed: bool) {
     let position = i64::try_from(shown.position.min(shown.duration)).unwrap_or(0);
     let duration = i64::try_from(shown.duration).unwrap_or(0);
     let playing = jni::sys::jboolean::from(shown.playing);
+    let remote = jni::sys::jboolean::from(shown.remote);
     if let Err(error) = env.call_method(
         obj,
         "updatePlaybackState",
-        "(ZJJF)V",
+        "(ZJJFZ)V",
         &[
             JValue::Bool(playing),
             JValue::Long(position),
             JValue::Long(duration),
             JValue::Float(shown.speed),
+            JValue::Bool(remote),
         ],
     ) {
         tracing::debug!(%error, "PlaybackService.updatePlaybackState failed");

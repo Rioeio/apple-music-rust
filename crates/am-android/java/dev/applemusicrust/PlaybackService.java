@@ -87,6 +87,7 @@ public class PlaybackService extends Service {
     private long currentDurationMs = 0;
     private Bitmap currentArtwork = null;
     private boolean currentPlaying = false;
+    private boolean currentRemote = false;
     private boolean hasTrack = false;
     private boolean hasAudioFocus = false;
     private boolean resumeOnFocusGain = false;
@@ -98,25 +99,27 @@ public class PlaybackService extends Service {
                 hasAudioFocus = false;
                 resumeOnFocusGain = false;
                 nativeSetDuck(false);
-                if (currentPlaying) {
+                if (currentPlaying && !currentRemote) {
                     nativeMediaCommand(CMD_PAUSE);
                 }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                 hasAudioFocus = false;
-                resumeOnFocusGain = currentPlaying;
+                resumeOnFocusGain = currentPlaying && !currentRemote;
                 nativeSetDuck(false);
-                if (currentPlaying) {
+                if (currentPlaying && !currentRemote) {
                     nativeMediaCommand(CMD_PAUSE);
                 }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                nativeSetDuck(true);
+                if (!currentRemote) {
+                    nativeSetDuck(true);
+                }
                 break;
             case AudioManager.AUDIOFOCUS_GAIN:
                 hasAudioFocus = true;
                 nativeSetDuck(false);
-                if (resumeOnFocusGain) {
+                if (resumeOnFocusGain && !currentRemote) {
                     resumeOnFocusGain = false;
                     nativeMediaCommand(CMD_PLAY);
                 }
@@ -130,6 +133,9 @@ public class PlaybackService extends Service {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                if (currentRemote) {
+                    return;
+                }
                 Log.i(TAG, "ACTION_AUDIO_BECOMING_NOISY: pausing playback");
                 resumeOnFocusGain = false;
                 // No fade: it would be heard from the loudspeaker.
@@ -212,7 +218,9 @@ public class PlaybackService extends Service {
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
-                requestAudioFocus();
+                if (!currentRemote) {
+                    requestAudioFocus();
+                }
                 nativeMediaCommand(CMD_PLAY);
             }
 
@@ -305,19 +313,30 @@ public class PlaybackService extends Service {
     }
 
     /** Called from Rust JNI when playback state or timeline changes. */
-    public void updatePlaybackState(boolean playing, long positionMs, long durationMs, float speed) {
+    public void updatePlaybackState(
+            boolean playing, long positionMs, long durationMs, float speed, boolean remote) {
         mainHandler.post(() -> {
-            boolean playingChanged = (currentPlaying != playing);
+            boolean localPlaying = playing && !remote;
+            boolean wasLocalPlaying = currentPlaying && !currentRemote;
+            boolean playingChanged = (currentPlaying != playing) || (currentRemote != remote);
             currentPlaying = playing;
+            currentRemote = remote;
             if (durationMs > 0) {
                 currentDurationMs = durationMs;
             }
-            if (playingChanged) {
-                if (playing) {
+            if (localPlaying) {
+                if (!wasLocalPlaying || !hasAudioFocus) {
+                    resumeOnFocusGain = false;
                     requestAudioFocus();
-                    acquireWakeLock();
-                } else {
+                }
+                acquireWakeLock();
+            } else {
+                if (wasLocalPlaying) {
                     releaseWakeLock();
+                }
+                if (remote || !resumeOnFocusGain) {
+                    resumeOnFocusGain = false;
+                    abandonAudioFocus();
                 }
             }
 
@@ -349,6 +368,8 @@ public class PlaybackService extends Service {
         mainHandler.post(() -> {
             hasTrack = false;
             currentPlaying = false;
+            currentRemote = false;
+            resumeOnFocusGain = false;
             currentTitle = "Apple Music Rust";
             currentArtist = "";
             currentAlbum = "";
@@ -482,7 +503,7 @@ public class PlaybackService extends Service {
     }
 
     private void requestAudioFocus() {
-        if (audioManager == null || hasAudioFocus) {
+        if (audioManager == null) {
             return;
         }
         int result;

@@ -16,6 +16,7 @@ struct Shown {
     album: String,
     cover: Option<String>,
     playing: bool,
+    remote: bool,
     speed: f32,
     /// In milliseconds.
     position: u64,
@@ -34,6 +35,7 @@ impl Shown {
             album: track.album.clone(),
             cover: track.artwork.as_ref().map(|art| art.sized(600)),
             playing: app.transport == am_audio::Transport::Playing,
+            remote: app.is_remote_controlling(),
             speed: app.effect().speed,
             position: app.position_ms,
             duration: app.duration_ms.unwrap_or(0),
@@ -393,5 +395,10 @@ mod tests {
             ..paused.clone()
         };
         assert!(still(12_000).follows(&paused, 60_000));
+        let remote = Shown {
+            remote: true,
+            ..at(12_000)
+        };
+        assert!(!remote.follows(&before, 2_000));
     }
 }
