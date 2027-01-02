@@ -209,16 +209,18 @@ struct AssetJson {
 
 /// Direct download page override when a platform installs via an external package manager/browser.
 fn direct_page(release: &ReleaseJson, os: &str) -> String {
-    if os == "android" {
-        if let Some(apk) = release
-            .assets
-            .iter()
-            .find(|a| a.name == "apple-music-rust-android.apk")
-        {
-            return apk.browser_download_url.clone();
-        }
-    }
-    release.html_url.clone()
+    (os == "android")
+        .then(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name == "apple-music-rust-android.apk")
+        })
+        .flatten()
+        .map_or_else(
+            || release.html_url.clone(),
+            |apk| apk.browser_download_url.clone(),
+        )
 }
 
 /// Reads GitHub's answer. `None` when there is nothing newer to offer.
